@@ -173,7 +173,7 @@ for i = 1, #wc do
 end
 
 print("encoding")
-local raw = httpService:JSONEncode(dump)
+local raw = httpservice:JSONEncode(dump)
 
 if writefile then
     writefile("game.raw", raw)
