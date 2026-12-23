@@ -1,17 +1,24 @@
 local httpsv = game:GetService("HttpService")
-local replicatedStorage = game:GetService("ReplicatedStorage")
-local rs = replicatedStorage:WaitForChild("_RetroStudio")
+local storage = game:GetService("ReplicatedStorage")
+local rs = storage:WaitForChild("_RetroStudio")
 local remotes = rs.Remotes
 local hash = require(rs.HashLib)
 
 -- this loader is forked off of another script called RwtroShey, so you may see similar functions!!!
-local blacklistedClasses = {
+local blacklistedclasses = {
     ["TouchTransmitter"] = true,
     ["WeldConstraint"] = true,
     ["RotateP"] = true,
     ["Snap"] = true,
     ["UICorner"] = true -- idk if i spelled this right
 }
+
+local maxworkers = 200
+local limit = 64
+
+local createremote = remotes.CreateObject
+local propremote = remotes.ChangeObjectPropertyAndReturn
+local attrremote = remotes:FindFirstChild("ChangeObjectAttribute") or remotes:FindFirstChild("SetAttribute") or remotes:FindFirstChild("ChangeAttribute")
 
 local hint = Instance.new("Hint")
 hint.Parent = workspace
@@ -75,6 +82,7 @@ local function encodevs(vs)
     if not decoded.Blocks then
         decoded.Blocks = {}
     end
+    -- vs shit ends here
     
     local escapedTable = encodetable(decoded)
     return httpsv:JSONEncode(escapedTable)
@@ -103,15 +111,50 @@ local function dcval(val)
     return val
 end
 
+local function call(timeout, tries, remote, ...)
+    local args = table.pack(...)
+    for attempt = 1, tries do
+        local result
+        task.spawn(function()
+            result = table.pack(pcall(remote.InvokeServer, remote, table.unpack(args, 1, args.n)))
+        end)
+
+        local start = os.clock()
+        while not result and os.clock() - start < timeout do
+            task.wait()
+        end
+
+        if result and result[1] then
+            limit = math.min(maxworkers, limit + 0.25)
+            return true, result[2]
+        end
+
+        if not result then
+            limit = math.max(8, limit / 2)
+        end
+
+        if attempt < tries then
+            task.wait(0.25 * attempt)
+        end
+    end
+    return false
+end
+
+local queue = {}
+local pending = 0
+local total = 0
+local count = 0
+local failed = 0
+
+local function push(job)
+    pending += 1
+    table.insert(queue, job)
+end
+
 local function setproperty(inst, name, val)
-    local args = {
-        [1] = { [1] = inst },
-        [2] = name,
-        [3] = val
-    }
-    pcall(function()
-        remotes.ChangeObjectPropertyAndReturn:InvokeServer(table.unpack(args))
-    end)
+    if not call(8, 4, propremote, { inst }, name, val) then
+        failed += 1
+    end
 end
 
 local function setattribute(inst, name, val)
@@ -119,31 +162,25 @@ local function setattribute(inst, name, val)
     if name == "VisualSource" then
         decoded = encodevs(decoded)
     end
-    
+
     pcall(function()
         inst:SetAttribute(name, decoded)
     end)
-    
-    local changeAttrRemote = remotes:FindFirstChild("ChangeObjectAttribute") or remotes:FindFirstChild("SetAttribute") or remotes:FindFirstChild("ChangeAttribute")
-    if changeAttrRemote then
-        pcall(function()
-            if changeAttrRemote:IsA("RemoteFunction") then
-                changeAttrRemote:InvokeServer(inst, name, decoded)
-            else
-                changeAttrRemote:FireServer(inst, name, decoded)
-            end
-        end)
+
+    if attrremote then
+        if attrremote:IsA("RemoteFunction") then
+            call(8, 4, attrremote, inst, name, decoded)
+        else
+            pcall(attrremote.FireServer, attrremote, inst, name, decoded)
+        end
     end
-    
+
     setproperty(inst, name, decoded)
 end
 
-local total = 0
-local count = 0
-
 local function countnode(nodes)
     for _, node in ipairs(nodes) do
-        if not blacklistedClasses[node.Class] then
+        if not blacklistedclasses[node.Class] then
             -- epic error below (its probably there because the file is .lua and my editor thinks its an error lol)
             total += 1
         end
@@ -156,55 +193,82 @@ end
 countnode(data)
 
 local function bnode(node, parentInst)
-    if blacklistedClasses[node.Class] then
+    if blacklistedclasses[node.Class] then
         for _, childNode in ipairs(node.Children or {}) do
-            bnode(childNode, parentInst)
+            push(function()
+                bnode(childNode, parentInst)
+            end)
         end
         return
     end
 
-    local hash, clk = hashgod999()
-    local createArgs = {
-        [1] = node.Class,
-        [2] = parentInst or workspace,
-        [3] = hash,
-        [4] = clk
-    }
+    local id, clk = hashgod999()
+    local ok, inst = call(60, 1, createremote, node.Class, parentInst, id, clk)
 
-    local ok, inst = pcall(function()
-        return remotes.CreateObject:InvokeServer(table.unpack(createArgs))
-    end)
+    count += 1
 
     if not ok or not inst then
+        failed += 1
         return
     end
 
-    count += 1
-    hint.Text = string.format("Creating objects... (%d/%d)", count, total)
-
-    if node.Name then
-        setproperty(inst, "Name", node.Name)
-    end
-
-    for prop, val in pairs(node.Props or {}) do
-        setproperty(inst, prop, dcval(val))
+    for _, childNode in ipairs(node.Children or {}) do
+        push(function()
+            bnode(childNode, inst)
+        end)
     end
 
     for attr, val in pairs(node.Attrs or {}) do
-        setattribute(inst, attr, val)
+        push(function()
+            setattribute(inst, attr, val)
+        end)
     end
 
-    for _, childNode in ipairs(node.Children or {}) do
-        bnode(childNode, inst)
+    for prop, val in pairs(node.Props or {}) do
+        push(function()
+            setproperty(inst, prop, dcval(val))
+        end)
+    end
+
+    if node.Name then
+        push(function()
+            setproperty(inst, "Name", node.Name)
+        end)
     end
 end
 
 for _, itemData in ipairs(data) do
-    bnode(itemData, workspace)
+    push(function()
+        bnode(itemData, workspace)
+    end)
+end
+
+for i = 1, maxworkers do
+    task.spawn(function()
+        while pending > 0 do
+            local job = i <= limit and table.remove(queue)
+            if job then
+                local ok, err = pcall(job)
+                if not ok then
+                    failed += 1
+                    warn(err)
+                end
+                pending -= 1
+            else
+                task.wait()
+            end
+        end
+    end)
+end
+-- the great wall of rxx
+
+while pending > 0 do
+    hint.Text = string.format("Creating objects... (%d/%d)", count, total)
+    task.wait(0.1)
 end
 
 remotes.ChangeHistoryInteractionRequested:FireServer("AddCheckpoint")
-hint.Text = "finished loading?!?!"
+hint.Text = failed == 0 and "finished loading?!?!" or string.format("finished loading?!?! (%d failed)", failed)
 task.wait(3)
 hint:Destroy()
 print("i <3 RBXTest")
