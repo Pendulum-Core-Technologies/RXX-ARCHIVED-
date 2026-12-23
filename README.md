@@ -18,7 +18,7 @@ Done.
 
 If there are any bugs, report it to us by DMing @j5vz on Discord, or joining our Discord server via @rbxtest on YouTube.
 RXX has an MIT License, meaning you can distribute RXX however you want. All we want is *credit*.</p>
-If you have a Filter Bypass for LuaU, **please** let us know!</p>
+~~If you have a Filter Bypass for LuaU, **please** let us know!</p>~~ soon.
 ![rxx](/Images/rxx.png)
 
 # IMAGES
